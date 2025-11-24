@@ -1,0 +1,598 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  Plus, 
+  TrendingUp, 
+  List, 
+  Trophy, 
+  DollarSign, 
+  Activity, 
+  Trash2, 
+  CheckCircle2, 
+  XCircle, 
+  Clock,
+  LogOut,
+  User
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInWithCustomToken, 
+  signInAnonymously, 
+  onAuthStateChanged,
+  signOut
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  query, 
+  orderBy, 
+  onSnapshot, 
+  deleteDoc, 
+  doc, 
+  serverTimestamp,
+  updateDoc
+} from 'firebase/firestore';
+
+// --- Firebase Configuration & Initialization ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// --- Components ---
+
+// 1. Login/User Selection Screen
+const LoginScreen = ({ onLogin }) => {
+  const users = ['Scott', 'Ricky', 'Schuyler'];
+
+  return (
+    <div className="min-h-screen bg-black flex flex-col items-center justify-center p-6 text-white relative overflow-hidden">
+      {/* Background decoration */}
+      <div className="absolute top-0 left-0 w-full h-full overflow-hidden z-0">
+        <div className="absolute top-10 left-10 w-32 h-32 bg-green-500 rounded-full blur-[100px] opacity-20"></div>
+        <div className="absolute bottom-10 right-10 w-40 h-40 bg-blue-500 rounded-full blur-[100px] opacity-20"></div>
+      </div>
+
+      <div className="z-10 w-full max-w-md space-y-8 text-center">
+        <div>
+          <h1 className="text-4xl font-black tracking-tighter text-transparent bg-clip-text bg-gradient-to-r from-green-400 to-blue-500 uppercase italic">
+            Decision<br/>Makers
+          </h1>
+          <p className="text-gray-400 mt-2 font-mono text-sm">Identify yourself to place bets.</p>
+        </div>
+
+        <div className="grid gap-4">
+          {users.map((user) => (
+            <button
+              key={user}
+              onClick={() => onLogin(user)}
+              className="group relative px-6 py-4 bg-gray-900 border border-gray-800 rounded-xl hover:border-green-500 transition-all duration-300 hover:shadow-[0_0_20px_rgba(34,197,94,0.3)] text-left flex items-center justify-between"
+            >
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-gray-800 rounded-full group-hover:bg-green-900 transition-colors">
+                  <User size={20} className="text-gray-400 group-hover:text-green-400" />
+                </div>
+                <span className="font-bold text-lg">{user}</span>
+              </div>
+              <div className="opacity-0 group-hover:opacity-100 transition-opacity text-green-400">
+                <TrendingUp size={20} />
+              </div>
+            </button>
+          ))}
+
+          <div className="relative flex py-2 items-center">
+            <div className="flex-grow border-t border-gray-800"></div>
+            <span className="flex-shrink mx-4 text-gray-600 text-xs uppercase font-bold">Or</span>
+            <div className="flex-grow border-t border-gray-800"></div>
+          </div>
+
+          <button
+            onClick={() => onLogin('Guest')}
+            className="w-full py-3 px-4 rounded-xl border border-dashed border-gray-700 text-gray-400 hover:text-white hover:border-gray-500 hover:bg-gray-900/50 transition-all font-mono text-sm"
+          >
+            Just Browsing (Guest Mode)
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 2. Main Application
+export default function App() {
+  const [user, setUser] = useState(null); // Firebase Auth User
+  const [activeIdentity, setActiveIdentity] = useState(null); // Selected "Friend" name
+  const [view, setView] = useState('feed'); // feed, submit, stats
+  const [picks, setPicks] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  // Auth Effect
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      // Try to recover identity from local storage if exists
+      const savedId = localStorage.getItem('dm_identity');
+      if (savedId) setActiveIdentity(savedId);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Data Sync Effect
+  useEffect(() => {
+    if (!user) return;
+
+    // Use a specific public collection for shared visibility
+    const q = query(
+      collection(db, 'artifacts', appId, 'public', 'data', 'dm_picks'),
+      orderBy('timestamp', 'desc')
+    );
+
+    const unsubscribe = onSnapshot(q, 
+      (snapshot) => {
+        const fetchedPicks = snapshot.docs.map(doc => ({
+          id: doc.id,
+          ...doc.data()
+        }));
+        setPicks(fetchedPicks);
+        setLoading(false);
+      },
+      (error) => {
+        console.error("Error fetching picks:", error);
+        setLoading(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [user]);
+
+  const handleLogin = (identity) => {
+    setActiveIdentity(identity);
+    localStorage.setItem('dm_identity', identity);
+  };
+
+  const handleLogout = () => {
+    setActiveIdentity(null);
+    localStorage.removeItem('dm_identity');
+  };
+
+  const isGuest = activeIdentity === 'Guest';
+
+  if (!user || !activeIdentity) {
+    return <LoginScreen onLogin={handleLogin} />;
+  }
+
+  return (
+    <div className="min-h-screen bg-black text-white font-sans selection:bg-green-500 selection:text-black pb-20">
+      {/* Header */}
+      <header className="sticky top-0 z-50 bg-black/80 backdrop-blur-md border-b border-gray-800 px-4 py-4 flex justify-between items-center">
+        <div className="flex items-center gap-2">
+          <div className="w-2 h-8 bg-gradient-to-b from-green-400 to-blue-500 rounded-full"></div>
+          <h1 className="font-black italic tracking-tighter text-xl">DECISION<span className="text-gray-500">MAKERS</span></h1>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className={`text-xs font-mono px-2 py-1 rounded border ${isGuest ? 'bg-orange-900/20 border-orange-900 text-orange-400' : 'bg-gray-900 border-gray-800 text-gray-400'}`}>
+            {activeIdentity}
+          </span>
+          <button onClick={handleLogout} className="text-gray-500 hover:text-white transition-colors">
+            <LogOut size={18} />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="p-4 max-w-3xl mx-auto">
+        {view === 'feed' && <Feed picks={picks} userId={activeIdentity} loading={loading} />}
+        {view === 'submit' && !isGuest && <SubmitPick userId={activeIdentity} onComplete={() => setView('feed')} />}
+        {view === 'stats' && <Leaderboard picks={picks} />}
+      </main>
+
+      {/* Bottom Navigation */}
+      <nav className="fixed bottom-0 left-0 w-full bg-black border-t border-gray-800 pb-safe z-50">
+        <div className="flex justify-around items-center p-2 max-w-3xl mx-auto">
+          <NavBtn 
+            icon={<List size={24} />} 
+            label="The Feed" 
+            active={view === 'feed'} 
+            onClick={() => setView('feed')} 
+          />
+          
+          {!isGuest && (
+            <div className="relative -top-5">
+              <button 
+                onClick={() => setView('submit')}
+                className="bg-green-500 text-black p-4 rounded-full shadow-[0_0_20px_rgba(34,197,94,0.6)] hover:scale-105 hover:bg-green-400 transition-all"
+              >
+                <Plus size={28} strokeWidth={3} />
+              </button>
+            </div>
+          )}
+
+          <NavBtn 
+            icon={<Trophy size={24} />} 
+            label="Standings" 
+            active={view === 'stats'} 
+            onClick={() => setView('stats')} 
+          />
+        </div>
+      </nav>
+    </div>
+  );
+}
+
+// --- Sub-Components ---
+
+const NavBtn = ({ icon, label, active, onClick }) => (
+  <button 
+    onClick={onClick}
+    className={`flex flex-col items-center gap-1 p-2 transition-colors ${active ? 'text-green-400' : 'text-gray-600 hover:text-gray-400'}`}
+  >
+    {icon}
+    <span className="text-[10px] font-bold uppercase tracking-wider">{label}</span>
+  </button>
+);
+
+const Feed = ({ picks, userId, loading }) => {
+  if (loading) return <div className="text-center mt-20 text-gray-500 animate-pulse font-mono">Loading data...</div>;
+  if (picks.length === 0) return (
+    <div className="flex flex-col items-center justify-center mt-20 text-gray-600">
+      <Activity size={48} className="mb-4 opacity-50" />
+      <p>No picks yet. Be the first.</p>
+    </div>
+  );
+
+  return (
+    <div className="space-y-4 pb-20">
+      {picks.map((pick) => (
+        <PickCard key={pick.id} pick={pick} currentUserId={userId} />
+      ))}
+    </div>
+  );
+};
+
+const PickCard = ({ pick, currentUserId }) => {
+  const [deleting, setDeleting] = useState(false);
+  const isGuest = currentUserId === 'Guest';
+
+  const handleDelete = async () => {
+    if (!confirm('Delete this pick?')) return;
+    setDeleting(true);
+    try {
+      await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'dm_picks', pick.id));
+    } catch (e) {
+      console.error(e);
+      setDeleting(false);
+    }
+  };
+
+  const toggleStatus = async () => {
+    if (isGuest) return; // Guests cannot toggle status
+    // Cycle through Pending -> Won -> Lost -> Pending
+    const nextStatus = pick.status === 'pending' ? 'won' : pick.status === 'won' ? 'lost' : 'pending';
+    try {
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'dm_picks', pick.id), {
+        status: nextStatus
+      });
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const statusColor = {
+    pending: 'border-gray-800 bg-gray-900/50',
+    won: 'border-green-500/50 bg-green-950/20 shadow-[0_0_15px_rgba(34,197,94,0.15)]',
+    lost: 'border-red-500/50 bg-red-950/20'
+  }[pick.status || 'pending'];
+
+  const statusIcon = {
+    pending: <Clock size={16} className="text-gray-400" />,
+    won: <CheckCircle2 size={16} className="text-green-400" />,
+    lost: <XCircle size={16} className="text-red-400" />
+  }[pick.status || 'pending'];
+
+  return (
+    <div className={`relative rounded-xl border ${statusColor} p-4 transition-all overflow-hidden group`}>
+      {/* User Badge */}
+      <div className="flex justify-between items-start mb-3">
+        <div className="flex items-center gap-2">
+          <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${pick.user === currentUserId ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400'}`}>
+            {pick.user.charAt(0)}
+          </div>
+          <div>
+            <p className="text-xs text-gray-400 font-mono leading-none">Capper</p>
+            <p className="text-sm font-bold text-white">{pick.user}</p>
+          </div>
+        </div>
+        
+        <div className="flex items-center gap-2">
+            <button 
+                onClick={toggleStatus}
+                className={`flex items-center gap-1 px-2 py-1 rounded border transition-colors ${
+                  isGuest 
+                    ? 'cursor-default border-transparent bg-transparent' 
+                    : 'bg-black/40 border-white/10 hover:bg-white/10'
+                }`}
+            >
+                {statusIcon}
+                <span className="text-xs uppercase font-bold tracking-wider">
+                    {pick.status === 'won' ? 'HIT' : pick.status === 'lost' ? 'MISS' : 'LIVE'}
+                </span>
+            </button>
+            {pick.user === currentUserId && !isGuest && (
+            <button 
+                onClick={handleDelete}
+                disabled={deleting}
+                className="text-gray-600 hover:text-red-500 transition-colors p-1"
+            >
+                <Trash2 size={14} />
+            </button>
+            )}
+        </div>
+      </div>
+
+      {/* Match Info */}
+      <div className="mb-4">
+        <div className="flex justify-between items-end">
+            <h3 className="text-xl font-black italic uppercase text-white leading-tight max-w-[70%]">
+            {pick.team}
+            </h3>
+            <span className="text-2xl font-mono font-bold text-green-400 tracking-tighter">
+                {pick.odds > 0 ? `+${pick.odds}` : pick.odds}
+            </span>
+        </div>
+        <p className="text-sm text-gray-400 mt-1 flex items-center gap-2">
+            <span className="bg-white/10 px-1.5 rounded text-xs">{pick.sport}</span>
+            {pick.matchup}
+        </p>
+      </div>
+
+      {/* Wager Info */}
+      <div className="flex items-center justify-between border-t border-white/5 pt-3 mt-2">
+        <div className="text-xs text-gray-500 font-mono">
+            {new Date(pick.timestamp?.toDate()).toLocaleDateString()}
+        </div>
+        <div className="flex items-center gap-4">
+            <div className="text-right">
+                <p className="text-[10px] text-gray-500 uppercase font-bold">Wager</p>
+                <p className="font-mono font-bold">${pick.wager}</p>
+            </div>
+            <div className="text-right">
+                <p className="text-[10px] text-gray-500 uppercase font-bold">To Win</p>
+                <p className="font-mono font-bold text-green-400">${calculateWin(pick.wager, pick.odds)}</p>
+            </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const SubmitPick = ({ userId, onComplete }) => {
+  const [submitting, setSubmitting] = useState(false);
+  const [formData, setFormData] = useState({
+    sport: 'NFL',
+    matchup: '',
+    team: '',
+    odds: '-110',
+    wager: '100'
+  });
+
+  const sports = ['NFL', 'NBA', 'MLB', 'NHL', 'UFC', 'Soccer'];
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSubmitting(true);
+
+    try {
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'dm_picks'), {
+        ...formData,
+        user: userId,
+        status: 'pending',
+        timestamp: serverTimestamp(),
+        wager: Number(formData.wager),
+        odds: Number(formData.odds)
+      });
+      onComplete();
+    } catch (err) {
+      console.error(err);
+      alert('Failed to submit pick');
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="animate-in slide-in-from-bottom-10 fade-in duration-300">
+      <h2 className="text-2xl font-black mb-6 italic">LOCK IT IN</h2>
+      <form onSubmit={handleSubmit} className="space-y-6">
+        
+        {/* Sport Selector */}
+        <div className="flex gap-2 overflow-x-auto pb-2 no-scrollbar">
+          {sports.map(s => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setFormData({...formData, sport: s})}
+              className={`px-4 py-2 rounded-full text-sm font-bold whitespace-nowrap transition-colors ${
+                formData.sport === s 
+                  ? 'bg-white text-black' 
+                  : 'bg-gray-900 text-gray-500 hover:bg-gray-800'
+              }`}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs uppercase font-bold text-gray-500 mb-1">Matchup</label>
+            <input 
+              required
+              placeholder="e.g. Chiefs vs Bills"
+              className="w-full bg-gray-900 border border-gray-800 rounded-lg p-4 text-white placeholder-gray-600 focus:outline-none focus:border-green-500 transition-colors"
+              value={formData.matchup}
+              onChange={e => setFormData({...formData, matchup: e.target.value})}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs uppercase font-bold text-gray-500 mb-1">Your Pick (Team/Over/Under)</label>
+            <input 
+              required
+              placeholder="e.g. Chiefs -3.5"
+              className="w-full bg-gray-900 border border-gray-800 rounded-lg p-4 text-white placeholder-gray-600 focus:outline-none focus:border-green-500 transition-colors"
+              value={formData.team}
+              onChange={e => setFormData({...formData, team: e.target.value})}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs uppercase font-bold text-gray-500 mb-1">Odds</label>
+              <input 
+                required
+                type="number" // Simplified for demo
+                placeholder="-110"
+                className="w-full bg-gray-900 border border-gray-800 rounded-lg p-4 text-white font-mono placeholder-gray-600 focus:outline-none focus:border-green-500 transition-colors"
+                value={formData.odds}
+                onChange={e => setFormData({...formData, odds: e.target.value})}
+              />
+            </div>
+            <div>
+              <label className="block text-xs uppercase font-bold text-gray-500 mb-1">Wager ($)</label>
+              <input 
+                required
+                type="number"
+                placeholder="100"
+                className="w-full bg-gray-900 border border-gray-800 rounded-lg p-4 text-white font-mono placeholder-gray-600 focus:outline-none focus:border-green-500 transition-colors"
+                value={formData.wager}
+                onChange={e => setFormData({...formData, wager: e.target.value})}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Potential Payout */}
+        <div className="bg-gray-900/50 rounded-lg p-4 flex justify-between items-center border border-gray-800">
+            <span className="text-gray-400 text-sm">Potential Return</span>
+            <span className="text-green-400 font-mono font-bold text-xl">
+                ${(Number(formData.wager) + Number(calculateWin(formData.wager, formData.odds))).toFixed(2)}
+            </span>
+        </div>
+
+        <button 
+          disabled={submitting}
+          className="w-full bg-green-500 text-black font-black italic uppercase text-lg py-4 rounded-xl hover:bg-green-400 transition-colors shadow-[0_0_20px_rgba(34,197,94,0.4)]"
+        >
+          {submitting ? 'Placing Bet...' : 'Place Bet'}
+        </button>
+      </form>
+    </div>
+  );
+};
+
+const Leaderboard = ({ picks }) => {
+    // Calculate stats
+    const stats = useMemo(() => {
+        const users = {};
+        
+        picks.forEach(pick => {
+            if (!users[pick.user]) {
+                users[pick.user] = { name: pick.user, wins: 0, losses: 0, profit: 0 };
+            }
+            
+            if (pick.status === 'won') {
+                users[pick.user].wins += 1;
+                users[pick.user].profit += Number(calculateWin(pick.wager, pick.odds));
+            } else if (pick.status === 'lost') {
+                users[pick.user].losses += 1;
+                users[pick.user].profit -= Number(pick.wager);
+            }
+        });
+
+        return Object.values(users).sort((a, b) => b.profit - a.profit);
+    }, [picks]);
+
+    return (
+        <div className="space-y-6">
+            <h2 className="text-2xl font-black italic mb-6">STANDINGS</h2>
+            
+            <div className="space-y-4">
+                {stats.length === 0 ? (
+                    <div className="text-gray-500 text-center py-10">No finished bets yet.</div>
+                ) : (
+                    stats.map((stat, index) => (
+                        <div key={stat.name} className="bg-gray-900 border border-gray-800 rounded-xl p-4 flex items-center justify-between">
+                            <div className="flex items-center gap-4">
+                                <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold ${
+                                    index === 0 ? 'bg-yellow-500 text-black shadow-lg shadow-yellow-500/20' : 
+                                    index === 1 ? 'bg-gray-400 text-black' : 
+                                    index === 2 ? 'bg-orange-700 text-white' : 'bg-gray-800 text-gray-400'
+                                }`}>
+                                    {index + 1}
+                                </div>
+                                <div>
+                                    <h3 className="font-bold">{stat.name}</h3>
+                                    <p className="text-xs text-gray-500 font-mono">
+                                        {stat.wins}W - {stat.losses}L
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="text-right">
+                                <p className="text-[10px] text-gray-500 uppercase font-bold">Profit</p>
+                                <p className={`font-mono font-bold text-lg ${stat.profit >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                    {stat.profit >= 0 ? '+' : ''}{stat.profit.toFixed(2)}
+                                </p>
+                            </div>
+                        </div>
+                    ))
+                )}
+            </div>
+
+            <div className="mt-10 p-6 bg-gradient-to-br from-blue-900/20 to-purple-900/20 rounded-2xl border border-white/5">
+                <div className="flex items-center gap-3 mb-2 text-blue-400">
+                    <Activity size={20} />
+                    <h3 className="font-bold uppercase tracking-wider text-sm">Group Action</h3>
+                </div>
+                <div className="grid grid-cols-2 gap-4 text-center">
+                    <div className="bg-black/40 p-3 rounded-lg">
+                        <p className="text-2xl font-black text-white">{picks.filter(p => p.status === 'pending').length}</p>
+                        <p className="text-xs text-gray-500 uppercase">Live Bets</p>
+                    </div>
+                    <div className="bg-black/40 p-3 rounded-lg">
+                        <p className="text-2xl font-black text-green-400">
+                            {picks.filter(p => p.status === 'won').length}
+                        </p>
+                        <p className="text-xs text-gray-500 uppercase">Total Hits</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// --- Helper Functions ---
+
+function calculateWin(wager, odds) {
+    const w = Number(wager);
+    const o = Number(odds);
+    if (isNaN(w) || isNaN(o)) return "0.00";
+
+    let profit = 0;
+    if (o > 0) {
+        // Positive odds (e.g. +150): (Wager * Odds) / 100
+        profit = (w * o) / 100;
+    } else {
+        // Negative odds (e.g. -110): (Wager / |Odds|) * 100
+        profit = (w / Math.abs(o)) * 100;
+    }
+    return profit.toFixed(2);
+}
